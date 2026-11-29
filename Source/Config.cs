@@ -183,6 +183,9 @@ public class Config(string assemblyPath, ConfigFile file)
     public ConfigEntry<bool> DisableElevatorButtonInteraction { get; } = file.Bind("Interaction",
         "DisableElevatorButtonInteraction", false, "Disables needing to physically press the elevator buttons");
 
+    public ConfigEntry<bool> DisableLadderInteraction { get; } = file.Bind("Interaction",
+        nameof(DisableLadderInteraction), false, "Disables physical ladder climbing and restores joystick controls.");
+
     // Car interaction configuration
 
     public ConfigEntry<bool> DisableCarSteeringWheelInteraction { get; } = file.Bind("Car",

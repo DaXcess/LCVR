@@ -137,6 +137,10 @@ public class VRController : MonoBehaviour
         if (!context.performed) return;
         if (PlayerController.timeSinceSwitchingSlots < 0.2f) return;
 
+        var player = VRSession.Instance?.LocalPlayer;
+        if (player && player.LadderClimbing.TryInteract(PlayerController.hoveringOverTrigger))
+            return;
+
         ShipBuildModeManager.Instance.CancelBuildMode();
 
         if (PlayerController.isGrabbingObjectAnimation || PlayerController.isTypingChat ||
@@ -175,7 +179,10 @@ public class VRController : MonoBehaviour
 
     private void ClickHoldInteraction()
     {
-        var pressed = GrabAction.IsPressed() && !ShipBuildModeManager.Instance.InBuildMode;
+        var climbing = VRSession.Instance?.LocalPlayer?.LadderClimbing;
+        var pressed = GrabAction.IsPressed() && !ShipBuildModeManager.Instance.InBuildMode &&
+                      climbing?.IsClimbing != true &&
+                      climbing?.UsesPhysicalLadder(PlayerController.hoveringOverTrigger) != true;
         PlayerController.isHoldingInteract = pressed;
 
         if (!pressed)
@@ -238,7 +245,8 @@ public class VRController : MonoBehaviour
 
         try
         {
-            if (PlayerController.isGrabbingObjectAnimation)
+            var climbing = VRSession.Instance?.LocalPlayer?.LadderClimbing;
+            if (PlayerController.isGrabbingObjectAnimation || climbing?.IsClimbing == true)
                 return;
 
             var ray = new Ray(InteractOrigin.position, InteractOrigin.forward);
@@ -280,7 +288,11 @@ public class VRController : MonoBehaviour
                         return;
                 }
 
-                VRSession.Instance.HUD.UpdateInteractCanvasPosition(position);
+                var physicalLadder = climbing?.UsesPhysicalLadder(component) == true;
+                if (physicalLadder && !climbing.CanOfferDescent(component))
+                    return;
+
+                VRSession.Instance.HUD.UpdateInteractCanvasPosition(physicalLadder ? hit.point : position);
 
                 if (!IsHovering)
                     VRSession.VibrateController(XRNode.RightHand, 0.1f, 0.2f);
@@ -289,7 +301,13 @@ public class VRController : MonoBehaviour
                 IsHovering = true;
 
                 PlayerController.hoveringOverTrigger = component;
-                if (!component.interactable)
+                if (physicalLadder)
+                {
+                    PlayerController.cursorIcon.enabled = true;
+                    PlayerController.cursorIcon.sprite = component.hoverIcon;
+                    CursorTip = "Climb down";
+                }
+                else if (!component.interactable)
                 {
                     PlayerController.cursorIcon.sprite = component.disabledHoverIcon;
                     PlayerController.cursorIcon.enabled = component.disabledHoverIcon != null;

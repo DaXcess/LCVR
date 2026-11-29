@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.Linq;
 using LCVR.Managers;
 using UnityEngine;
+using UnityEngine.InputSystem;
 using UnityEngine.XR;
 
 namespace LCVR.Player;
@@ -44,6 +45,7 @@ public class VRInteractor : MonoBehaviour
     public bool IsRightHand { get; private set; }
     public VRFingerCurler FingerCurler { get; private set; }
     public Transform TrackedController { get; private set; }
+    internal InputAction InteractAction => Actions.Instance[IsRightHand ? "Interact" : "InteractLeft"];
 
     private void Start()
     {
@@ -77,6 +79,9 @@ public class VRInteractor : MonoBehaviour
 
     private void Update()
     {
+        if (!IsRightHand && InteractAction?.WasPressedThisFrame() == true)
+            VRSession.Instance.LocalPlayer.LadderClimbing.TryGrab(this);
+
         var index = FingerCurler.indexFinger.curl > 0.75f;
         var grip = FingerCurler.middleFinger.curl > 0.75f;
 
@@ -120,8 +125,7 @@ public class VRInteractor : MonoBehaviour
 
     public bool IsPressed()
     {
-        var action = Actions.Instance[$"Interact{(IsRightHand ? "" : "Left")}"];
-
+        var action = InteractAction;
         return enabled && action is not null && action.IsPressed();
     }
 
@@ -204,7 +208,8 @@ public class InteractionManager
             if (interactableState[interactable].interactor != interactor)
                 continue;
 
-            if (!interactableState[interactable].isHeld && !interactor.isHeld && interactor.IsPressed())
+            if (!interactableState[interactable].isHeld && !interactor.isHeld && interactor.IsPressed() &&
+                VRSession.Instance?.LocalPlayer?.LadderClimbing?.IsClimbing != true)
             {
                 var acknowledged = interactable.OnButtonPress(interactor);
                 interactableState[interactable].isHeld = interactor.isHeld = acknowledged;

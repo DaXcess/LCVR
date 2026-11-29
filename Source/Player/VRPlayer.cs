@@ -11,6 +11,7 @@ using UnityEngine.Animations.Rigging;
 using System.Linq;
 using LCVR.Assets;
 using LCVR.Managers;
+using LCVR.Physics.Interactions;
 using Unity.XR.CoreUtils;
 using Rig = LCVR.Networking.Rig;
 
@@ -38,6 +39,7 @@ public class VRPlayer : MonoBehaviour
 
     private bool wasInSpecialAnimation;
     private bool wasInEnemyAnimation;
+    private float ladderTurningOffset;
     private Vector3 specialAnimationPositionOffset = Vector3.zero;
 
     private Camera mainCamera;
@@ -95,6 +97,7 @@ public class VRPlayer : MonoBehaviour
     public Transform RightHandVRTarget { get; private set; }
 
     public bool IsRoomCrouching { get; private set; }
+    internal LadderClimbing LadderClimbing { get; private set; }
 
     #endregion
 
@@ -178,6 +181,7 @@ public class VRPlayer : MonoBehaviour
         mainController = rightController.AddComponent<VRController>();
         leftHandInteractor = Bones.LocalLeftHand.gameObject.AddComponent<VRInteractor>();
         rightHandInteractor = Bones.LocalRightHand.gameObject.AddComponent<VRInteractor>();
+        LadderClimbing = new LadderClimbing(this, xrOrigin, head, characterController);
 
         // Add ray interactors for VR keyboard
         leftControllerRayInteractor =
@@ -533,11 +537,14 @@ public class VRPlayer : MonoBehaviour
             TurningProvider.SetOffset(xrOrigin.transform.localEulerAngles.y);
         }
 
+        LadderClimbing.Update(Time.deltaTime);
+        var isClimbing = LadderClimbing.IsClimbing;
+        var inVanillaSpecialAnimation = !isClimbing && PlayerController.inSpecialInteractAnimation;
         var movement = head.localPosition - lastFrameHmdPosition;
         movement.y = 0;
 
         // Make sure player is facing towards the interacted object and that they're not sprinting
-        if (!wasInSpecialAnimation && PlayerController.inSpecialInteractAnimation &&
+        if (!wasInSpecialAnimation && inVanillaSpecialAnimation &&
             PlayerController.currentTriggerInAnimationWith is not null &&
             PlayerController.currentTriggerInAnimationWith.playerPositionNode)
         {
@@ -561,23 +568,26 @@ public class VRPlayer : MonoBehaviour
             TurningProvider.SetOffset(rotation.eulerAngles.y - head.localEulerAngles.y);
         }
 
+        var turningOffset = TurningProvider is NullTurningProvider
+            ? ladderTurningOffset
+            : TurningProvider.GetRotationOffset();
         var rotationOffset = PlayerController.jetpackControls switch
         {
             true => Quaternion.Euler(PlayerController.jetpackTurnCompass.eulerAngles.x,
-                TurningProvider.GetRotationOffset(), PlayerController.jetpackTurnCompass.eulerAngles.z),
-            false => Quaternion.Euler(0, TurningProvider.GetRotationOffset(), 0)
+                turningOffset, PlayerController.jetpackTurnCompass.eulerAngles.z),
+            false => Quaternion.Euler(0, turningOffset, 0)
         };
 
         var movementAccounted = rotationOffset * movement;
         var cameraPosAccounted = rotationOffset * new Vector3(head.localPosition.x, 0, head.localPosition.z);
 
-        wasInSpecialAnimation = PlayerController.inSpecialInteractAnimation;
+        wasInSpecialAnimation = inVanillaSpecialAnimation;
         wasInEnemyAnimation = PlayerController.inAnimationWithEnemy is not null;
 
-        if (PlayerController.inSpecialInteractAnimation)
-            totalMovementSinceLastMove = Vector3.zero;
-        else
+        if (!inVanillaSpecialAnimation)
             totalMovementSinceLastMove += movementAccounted;
+        else
+            totalMovementSinceLastMove = Vector3.zero;
 
         var controllerMovement = Actions.Instance["Move"].ReadValue<Vector2>();
         var moved = controllerMovement.x > 0 || controllerMovement.y > 0;
@@ -601,11 +611,17 @@ public class VRPlayer : MonoBehaviour
         }
 
         // Update rotation offset after adding movement from frame (if not in build mode)
-        if (!ShipBuildModeManager.Instance.InBuildMode && !PlayerController.inSpecialInteractAnimation)
-            transform.localEulerAngles += TurningProvider.Update() * Vector3.up;
+        if (!ShipBuildModeManager.Instance.InBuildMode &&
+            (!PlayerController.inSpecialInteractAnimation || LadderClimbing.IsWaitingForGrip))
+        {
+            var turn = TurningProvider.Update();
+            if (!isClimbing)
+                transform.localEulerAngles += turn * Vector3.up;
+        }
 
-        // If we are in special animation allow 6 DOF but don't update player position
-        if (!PlayerController.inSpecialInteractAnimation)
+        var rigAnimationPositionOffset = specialAnimationPositionOffset;
+        if (!inVanillaSpecialAnimation)
+        {
             xrOrigin.localPosition = new Vector3(
                 transform.localPosition.x + totalMovementSinceLastMove.x * SCALE_FACTOR -
                 cameraPosAccounted.x * SCALE_FACTOR * transform.localScale.x,
@@ -613,6 +629,9 @@ public class VRPlayer : MonoBehaviour
                 transform.localPosition.z + totalMovementSinceLastMove.z * SCALE_FACTOR -
                 cameraPosAccounted.z * SCALE_FACTOR * transform.localScale.z
             );
+            if (isClimbing)
+                rigAnimationPositionOffset = xrOrigin.localPosition - transform.localPosition;
+        }
         else
             xrOrigin.localPosition = transform.localPosition + specialAnimationPositionOffset;
 
@@ -648,16 +667,21 @@ public class VRPlayer : MonoBehaviour
         xrOrigin.localRotation = rotationOffset;
 
         // If head rotated too much, or we moved, force new player rotation
-        if (PlayerController.moveInputVector.sqrMagnitude > SQR_MOVE_THRESHOLD)
-            TurnBodyToCamera(TURN_WEIGHT_SHARP * 0.25f);
-        else if (!PlayerController.inSpecialInteractAnimation &&
-                 GetBodyToCameraAngle() is var angle and > TURN_ANGLE_THRESHOLD)
-            TurnBodyToCamera(TURN_WEIGHT_SHARP * Mathf.InverseLerp(TURN_ANGLE_THRESHOLD, 170f, angle));
+        if (!isClimbing)
+        {
+            if (PlayerController.moveInputVector.sqrMagnitude > SQR_MOVE_THRESHOLD)
+                TurnBodyToCamera(TURN_WEIGHT_SHARP * 0.25f);
+            else if (!PlayerController.inSpecialInteractAnimation &&
+                     GetBodyToCameraAngle() is var angle and > TURN_ANGLE_THRESHOLD)
+                TurnBodyToCamera(TURN_WEIGHT_SHARP * Mathf.InverseLerp(TURN_ANGLE_THRESHOLD, 170f, angle));
+        }
 
-        if (!PlayerController.inSpecialInteractAnimation)
+        if (!inVanillaSpecialAnimation)
             lastFrameHmdPosition = head.localPosition;
 
         // Set sprint
+        if (isClimbing)
+            isSprinting = false;
         if (IngamePlayerSettings.Instance.settings.toggleSprint)
         {
             if (PlayerController.isExhausted)
@@ -677,23 +701,26 @@ public class VRPlayer : MonoBehaviour
                 !IsRoomCrouching && !PlayerController.isCrouching && isSprinting;
         }
         else
-            sprintValue = !IsRoomCrouching && Actions.Instance["Sprint"].IsPressed() ? 1 : 0;
+            sprintValue = !isClimbing && !IsRoomCrouching && Actions.Instance["Sprint"].IsPressed() ? 1 : 0;
 
         if (!PlayerController.isPlayerDead)
+        {
+            var leftPose = LadderClimbing.GetHandPose(leftController.transform, LeftHandVRTarget, false);
+            var rightPose = LadderClimbing.GetHandPose(rightController.transform, RightHandVRTarget, true);
             rigChannel.SendPacket(Serialization.Serialize(new Rig()
             {
-                LeftHandPosition = leftController.transform.localPosition,
-                LeftHandEulers = leftController.transform.localEulerAngles,
+                LeftHandPosition = leftPose.position,
+                LeftHandEulers = leftPose.eulers,
                 LeftHandFingers = LeftFingerCurler.GetCurls(),
 
-                RightHandPosition = rightController.transform.localPosition,
-                RightHandEulers = rightController.transform.localEulerAngles,
+                RightHandPosition = rightPose.position,
+                RightHandEulers = rightPose.eulers,
                 RightHandFingers = RightFingerCurler.GetCurls(),
 
                 CameraEulers = head.eulerAngles,
                 CameraPosAccounted = cameraPosAccounted,
                 ModelOffset = totalMovementSinceLastMove,
-                SpecialAnimationPositionOffset = specialAnimationPositionOffset,
+                SpecialAnimationPositionOffset = rigAnimationPositionOffset,
 
                 CrouchState = (PlayerController.isCrouching, IsRoomCrouching) switch
                 {
@@ -704,6 +731,7 @@ public class VRPlayer : MonoBehaviour
                 RotationOffset = rotationOffset.eulerAngles,
                 CameraFloorOffset = cameraFloorOffset,
             }));
+        }
         else
         {
             var parent = PlayerController.physicsParent ?? (PlayerController.isInElevator
@@ -759,6 +787,11 @@ public class VRPlayer : MonoBehaviour
             ResetHeight();
     }
 
+    private void OnDisable()
+    {
+        LadderClimbing?.Stop();
+    }
+
     private void OnDestroy()
     {
         // Disable rig because burst crashes due to "invalid transform"
@@ -806,6 +839,20 @@ public class VRPlayer : MonoBehaviour
         rightControllerSpectatorInteractor.GetComponent<XRRayInteractor>().enabled = enable;
     }
 
+    internal void RotateForLadder(float angle)
+    {
+        var rotation = Quaternion.Euler(0f, angle, 0f);
+        var headPosition = head.position;
+        xrOrigin.rotation = rotation * xrOrigin.rotation;
+        xrOrigin.position += headPosition - head.position;
+
+        var offset = xrOrigin.localEulerAngles.y;
+        if (TurningProvider is NullTurningProvider)
+            ladderTurningOffset = offset;
+        else
+            TurningProvider.SetOffset(offset);
+    }
+
     public void ResetHeight()
     {
         if (resetHeightCoroutine is not null)
@@ -823,7 +870,8 @@ public class VRPlayer : MonoBehaviour
         realHeight = head.localPosition.y * SCALE_FACTOR;
         cameraFloorOffset = targetHeight - realHeight;
 
-        if (PlayerController.inSpecialInteractAnimation && PlayerController.currentTriggerInAnimationWith)
+        if (!LadderClimbing.IsClimbing && PlayerController.inSpecialInteractAnimation &&
+            PlayerController.currentTriggerInAnimationWith && PlayerController.currentTriggerInAnimationWith.playerPositionNode)
         {
             var nodeRotation = Quaternion.Inverse(transform.parent.rotation) *
                                PlayerController.currentTriggerInAnimationWith.playerPositionNode.rotation;
